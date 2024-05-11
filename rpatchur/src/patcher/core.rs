@@ -1,3 +1,4 @@
+use sha256::{digest};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -409,12 +410,9 @@ async fn download_patches_concurrent_inner(
     let patch_count = patch_list.len();
     futures::stream::iter(patch_list.into_iter().map(|patch_info| async {
         let client = &client;
-        let patch_file_url = patch_url
-            .join(patch_info.file_name.as_str())
-            .with_context(|| "Failed to generate URL for patch file")?;
         let local_file_path = download_directory
             .as_ref()
-            .join(patch_info.file_name.as_str());
+            .join(digest(patch_info.file_name.as_str()));
         let mut tmp_file = File::create(&local_file_path)
             .await
             .with_context(|| "Failed to create temporary file")?;
@@ -458,7 +456,7 @@ async fn download_patches_concurrent_inner(
 
         download_patch_to_file(
             client,
-            &patch_file_url,
+            &patch_url,
             &patch_info,
             &mut tmp_file,
             &mut progress_callback,
