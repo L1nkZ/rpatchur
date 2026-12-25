@@ -9,8 +9,8 @@ use std::env;
 use std::path::PathBuf;
 
 use anyhow::{anyhow, Context, Result};
+use clap::Parser;
 use simple_logger::SimpleLogger;
-use structopt::StructOpt;
 use tinyfiledialogs as tfd;
 use tokio::runtime;
 
@@ -24,11 +24,11 @@ const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PKG_AUTHORS: &str = env!("CARGO_PKG_AUTHORS");
 const PKG_DESCRIPTION: &str = env!("CARGO_PKG_DESCRIPTION");
 
-#[derive(Debug, StructOpt)]
-#[structopt(name = PKG_NAME, version = PKG_VERSION, author = PKG_AUTHORS, about = PKG_DESCRIPTION)]
+#[derive(Debug, Parser)]
+#[command(name = PKG_NAME, version = PKG_VERSION, author = PKG_AUTHORS, about = PKG_DESCRIPTION)]
 struct Opt {
     /// Sets a custom working directory
-    #[structopt(short, long, parse(from_os_str))]
+    #[arg(short, long)]
     working_directory: Option<PathBuf>,
 }
 
@@ -40,7 +40,7 @@ fn main() -> Result<()> {
         .with_context(|| "Failed to initalize the logger")?;
 
     // Parse CLI arguments
-    let cli_args = Opt::from_args();
+    let cli_args = Opt::parse();
     if let Some(working_directory) = cli_args.working_directory {
         env::set_current_dir(working_directory)
             .with_context(|| "Specified working directory is invalid or inaccessible")?;
