@@ -7,14 +7,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::str;
 
+use crate::archive::{le_i32, le_u32, le_u8, string_from_win_1252, take_bytes, take_tag};
 use crate::grf::crypto::{decrypt_file_content, decrypt_file_name};
 use crate::{GrufError, Result};
-use encoding::label::encoding_from_whatwg_label;
-use encoding::DecoderTrap;
 use flate2::read::ZlibDecoder;
-use nom::error::ErrorKind;
-use nom::number::complete::{le_i32, le_u32, le_u8};
-use nom::*;
 
 pub const GRF_HEADER_MAGIC: &str = "Master of Magic\0";
 // Packed structs' sizes in bytes
@@ -254,56 +250,37 @@ pub enum GrfFileEncryption {
     Encrypted(usize), // Contains the cycle as usize
 }
 
-named!(parse_grf_header<&[u8], GrfHeader>,
-    do_parse!(
-        tag!(GRF_HEADER_MAGIC)
-            >> key: take!(14)
-            >> file_table_offset: le_u32
-            >> seed: le_i32
-            >> v_files_count: le_i32
-            >> version: le_u32
-            >> (GrfHeader {
-                key: key.try_into().unwrap(),
-                file_table_offset: file_table_offset as u64,
-                seed,
-                file_count: (v_files_count - seed - 7) as usize,
-                version_major: (version >> 8) & 0xFF,
-                version_minor: version & 0xFF
-            }
-    )
-));
-
-named!(parse_grf_table_info_200<&[u8], GrfTableInfo2>,
-    do_parse!(
-        table_size_compressed: le_u32
-            >> table_size: le_u32
-            >> (GrfTableInfo2 {
-                table_size_compressed: table_size_compressed as usize,
-                table_size: table_size as usize,
-            }
-    )
-));
-
-fn string_from_win_1252(v: &[u8]) -> Result<String> {
-    let decoder = encoding_from_whatwg_label("windows-1252")
-        .ok_or_else(|| GrufError::parsing_error("Decoder unavailable"))?;
-    decoder
-        .decode(v, DecoderTrap::Strict)
-        .map_err(GrufError::parsing_error)
+fn parse_grf_header(input: &[u8]) -> Result<(&[u8], GrfHeader)> {
+    let (input, _magic) = take_tag(input, GRF_HEADER_MAGIC.as_bytes())?;
+    let (input, key) = take_bytes(input, 14)?;
+    let (input, file_table_offset) = le_u32(input)?;
+    let (input, seed) = le_i32(input)?;
+    let (input, v_files_count) = le_i32(input)?;
+    let (input, version) = le_u32(input)?;
+    Ok((
+        input,
+        GrfHeader {
+            key: key.try_into().unwrap(),
+            file_table_offset: file_table_offset as u64,
+            seed,
+            file_count: (v_files_count - seed - 7) as usize,
+            version_major: (version >> 8) & 0xFF,
+            version_minor: version & 0xFF,
+        },
+    ))
 }
 
-macro_rules! take_obfuscated_name_101 (
-    ( $i:expr, $size:expr ) => (
-        {
-            let input: &[u8] = $i;
-            let (parser_output, file_name_bytes) = map_res!(input, take!($size), decrypt_file_name)?;
-            match string_from_win_1252(file_name_bytes.as_slice()) {
-                Ok(v) => Ok((parser_output , v)),
-                Err(_) => Err(nom::Err::Failure((parser_output, ErrorKind::AlphaNumeric))),
-            }
-        }
-     );
-);
+fn parse_grf_table_info_200(input: &[u8]) -> Result<(&[u8], GrfTableInfo2)> {
+    let (input, table_size_compressed) = le_u32(input)?;
+    let (input, table_size) = le_u32(input)?;
+    Ok((
+        input,
+        GrfTableInfo2 {
+            table_size_compressed: table_size_compressed as usize,
+            table_size: table_size as usize,
+        },
+    ))
+}
 
 fn determine_file_encryption_101(file_name: &str, size_compressed: usize) -> GrfFileEncryption {
     const SPECIAL_EXTENSIONS: [&str; 4] = [".gnd", ".gat", ".act", ".str"];
@@ -333,67 +310,115 @@ fn digit_count(n: usize) -> usize {
     result
 }
 
-// Parses file table entries for GRF 1.1, 1.2 and 1.3
-named!(parse_grf_file_entry_101<&[u8], GrfFileEntry>,
-    do_parse!(
-        path_size_padded: le_u32
-            >> take!(2) // Null chars
-            >> relative_path: take_obfuscated_name_101!(path_size_padded - 6)
-            >> take!(4) // Null chars
-            >> size_tot_enc: le_u32
-            >> size_compressed_aligned_enc: le_u32
-            >> size: le_u32
-            >> entry_type: le_u8
-            >> offset: le_u32
-            >> (GrfFileEntry {
-                size_compressed: (size_tot_enc - size - 0x02CB) as usize,
-                size_compressed_aligned: (size_compressed_aligned_enc - 0x92CB) as usize,
-                size: size as usize,
-                entry_type,
-                offset: GRF_HEADER_SIZE as u64 + offset as u64,
-                encryption: determine_file_encryption_101(&relative_path, (size_tot_enc - size - 0x02CB) as usize),
-                relative_path,
+// Parses a file table entry for GRF 1.1, 1.2 and 1.3
+fn parse_grf_file_entry_101(input: &[u8]) -> Result<(&[u8], GrfFileEntry)> {
+    let (input, path_size_padded) = le_u32(input)?;
+    let (input, _null_chars) = take_bytes(input, 2)?;
+    let name_size = (path_size_padded as usize)
+        .checked_sub(6)
+        .ok_or_else(|| GrufError::parsing_error("Invalid GRF 1.x file name size"))?;
+    let (input, obfuscated_name) = take_bytes(input, name_size)?;
+    let file_name_bytes = decrypt_file_name(obfuscated_name)
+        .map_err(|_| GrufError::parsing_error("Failed to decrypt GRF 1.x file name"))?;
+    let relative_path = string_from_win_1252(file_name_bytes.as_slice())?;
+    let (input, _null_chars) = take_bytes(input, 4)?;
+    let (input, size_tot_enc) = le_u32(input)?;
+    let (input, size_compressed_aligned_enc) = le_u32(input)?;
+    let (input, size) = le_u32(input)?;
+    let (input, entry_type) = le_u8(input)?;
+    let (input, offset) = le_u32(input)?;
+    let size_compressed = (size_tot_enc - size - 0x02CB) as usize;
+    Ok((
+        input,
+        GrfFileEntry {
+            size_compressed,
+            size_compressed_aligned: (size_compressed_aligned_enc - 0x92CB) as usize,
+            size: size as usize,
+            entry_type,
+            offset: GRF_HEADER_SIZE as u64 + offset as u64,
+            encryption: determine_file_encryption_101(&relative_path, size_compressed),
+            relative_path,
+        },
+    ))
+}
+
+// Parses a file table entry for GRF 2.0
+fn parse_grf_file_entry_200(input: &[u8]) -> Result<(&[u8], GrfFileEntry)> {
+    let name_end = input
+        .iter()
+        .position(|&ch| ch == 0)
+        .ok_or_else(|| GrufError::parsing_error("Unterminated GRF 2.0 file name"))?;
+    let (input, name_bytes) = take_bytes(input, name_end)?;
+    let relative_path = string_from_win_1252(name_bytes)?;
+    let (input, _null_terminator) = take_bytes(input, 1)?;
+    let (input, size_compressed) = le_u32(input)?;
+    let (input, size_compressed_aligned) = le_u32(input)?;
+    let (input, size) = le_u32(input)?;
+    let (input, entry_type) = le_u8(input)?;
+    let (input, offset) = le_u32(input)?;
+    Ok((
+        input,
+        GrfFileEntry {
+            relative_path,
+            size_compressed: size_compressed as usize,
+            size_compressed_aligned: size_compressed_aligned as usize,
+            size: size as usize,
+            entry_type,
+            offset: GRF_HEADER_SIZE as u64 + offset as u64,
+            encryption: GrfFileEncryption::Unencrypted,
+        },
+    ))
+}
+
+/// Parses up to `max_entries` entries, requiring at least one to succeed.
+/// Mirrors the previous nom `fold_many_m_n!(1, max_entries, ...)` behaviour:
+/// parsing stops (successfully) at the first entry that fails to parse,
+/// as long as at least one entry was already parsed.
+fn parse_grf_file_entries<'a>(
+    mut input: &'a [u8],
+    max_entries: usize,
+    parse_entry: fn(&[u8]) -> Result<(&[u8], GrfFileEntry)>,
+) -> Result<(&'a [u8], HashMap<String, GrfFileEntry>)> {
+    let mut entries = HashMap::new();
+    let mut parsed_count = 0;
+    while parsed_count < max_entries {
+        match parse_entry(input) {
+            Ok((rest, item)) => {
+                input = rest;
+                parsed_count += 1;
+                entries.insert(item.relative_path.clone(), item);
             }
-        )
-    )
-);
-
-// Parses file table entries for GRF 2.0
-named!(parse_grf_file_entry_200<&[u8], GrfFileEntry>,
-    do_parse!(
-        relative_path: map_res!(take_while!(|ch: u8| ch != 0), string_from_win_1252)
-            >> take!(1) // Null char terminator
-            >> size_compressed: le_u32
-            >> size_compressed_aligned: le_u32
-            >> size: le_u32
-            >> entry_type: le_u8
-            >> offset: le_u32
-            >> (GrfFileEntry {
-                relative_path,
-                size_compressed: size_compressed as usize,
-                size_compressed_aligned: size_compressed_aligned as usize,
-                size: size as usize,
-                entry_type,
-                offset: GRF_HEADER_SIZE as u64 + offset as u64,
-                encryption: GrfFileEncryption::Unencrypted,
+            Err(e) => {
+                if parsed_count == 0 {
+                    return Err(e);
+                }
+                break;
             }
-        )
+        }
+    }
+    if entries.is_empty() {
+        return Err(GrufError::parsing_error("No GRF file entries parsed"));
+    }
+    Ok((input, entries))
+}
+
+fn parse_grf_file_entries_101(
+    input: &[u8],
+    files_count: usize,
+) -> Result<(&[u8], HashMap<String, GrfFileEntry>)> {
+    parse_grf_file_entries(
+        input,
+        files_count.saturating_sub(1),
+        parse_grf_file_entry_101,
     )
-);
+}
 
-named_args!(parse_grf_file_entries_101(files_count: usize)<&[u8], HashMap<String, GrfFileEntry>>,
-fold_many_m_n!(1, files_count - 1, parse_grf_file_entry_101, HashMap::new(), |mut acc: HashMap<_, _>, item| {
-        acc.insert(item.relative_path.clone(), item);
-        acc
-    })
-);
-
-named_args!(parse_grf_file_entries_200(files_count: usize)<&[u8], HashMap<String, GrfFileEntry>>,
-fold_many_m_n!(1, files_count, parse_grf_file_entry_200, HashMap::new(), |mut acc: HashMap<_, _>, item| {
-        acc.insert(item.relative_path.clone(), item);
-        acc
-    })
-);
+fn parse_grf_file_entries_200(
+    input: &[u8],
+    files_count: usize,
+) -> Result<(&[u8], HashMap<String, GrfFileEntry>)> {
+    parse_grf_file_entries(input, files_count, parse_grf_file_entry_200)
+}
 
 #[cfg(test)]
 mod tests {

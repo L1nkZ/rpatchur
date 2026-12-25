@@ -8,10 +8,9 @@ use crate::thor::{
     ThorMode, INTEGRITY_FILE_NAME, MULTIPLE_FILES_TABLE_DESC_SIZE, THOR_HEADER_MAGIC,
 };
 use crate::Result;
-use crc::crc32::{self, Hasher32};
+use crc::{Crc, CRC_32_ISO_HDLC};
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
-use serde::Serialize;
 
 const THOR_HEADER_FIXED_SIZE: usize = THOR_HEADER_MAGIC.len() + 0x8;
 
@@ -29,25 +28,28 @@ struct BuilderFileEntry {
     checksum: u32,
 }
 
-#[derive(Debug, Serialize)]
+// Serialized manually as fixed-size little-endian fields (the exact byte
+// layout bincode 1 produced for these structs), so the THOR format is
+// unchanged without depending on a serialization crate.
+#[derive(Debug)]
 pub struct SerializableThorHeader<'a> {
     pub magic: &'a [u8; THOR_HEADER_MAGIC.len()],
     pub use_grf_merging: u8, // 0 -> client directory, 1 -> GRF
     pub file_count: u32,
     pub mode: i16,
-    // Note: bincode doesn't serialize this the way we want. See
+    // Note: this isn't serialized as part of the header. See
     // `serialize_thor_str_into`.
     // pub target_grf_name_size: u8,
     // pub target_grf_name: &'a [u8],
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct SerializableFileTableDesc {
     pub file_table_compressed_size: u32,
     pub file_table_offset: u32,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct SerializableThorFileEntryAdd {
     // relative_path_size: u8,
     // relative_path: &'a [u8],
@@ -152,7 +154,7 @@ impl<W: Write + Seek> ThorArchiveBuilder<W> {
                     // No entry, this is a file removal
                     const REMOVE_FILE: u8 = 1;
                     serialize_thor_slice_into(&mut table, rel_path_win1252.as_slice())?;
-                    bincode::serialize_into(&mut table, &REMOVE_FILE)?;
+                    table.push(REMOVE_FILE);
                 }
                 Some(entry) => {
                     // File update or file creation
@@ -163,7 +165,10 @@ impl<W: Write + Seek> ThorArchiveBuilder<W> {
                         size_compressed: entry.generic.size_compressed,
                     };
                     serialize_thor_slice_into(&mut table, rel_path_win1252.as_slice())?;
-                    bincode::serialize_into(&mut table, &thor_file_entry)?;
+                    table.push(thor_file_entry.flags);
+                    table.extend_from_slice(&thor_file_entry.offset.to_le_bytes());
+                    table.extend_from_slice(&thor_file_entry.size_compressed.to_le_bytes());
+                    table.extend_from_slice(&thor_file_entry.size.to_le_bytes());
                 }
             }
         }
@@ -226,9 +231,13 @@ fn write_thor_header<W: Write>(
         file_table_compressed_size: u32::try_from(file_table_compressed_size)?,
         file_table_offset: u32::try_from(file_table_offset)?,
     };
-    bincode::serialize_into(writer.by_ref(), &grf_header)?;
+    writer.write_all(grf_header.magic)?;
+    writer.write_all(&[grf_header.use_grf_merging])?;
+    writer.write_all(&grf_header.file_count.to_le_bytes())?;
+    writer.write_all(&grf_header.mode.to_le_bytes())?;
     serialize_thor_str_into(writer.by_ref(), target_grf_name)?;
-    bincode::serialize_into(writer.by_ref(), &table_desc)?;
+    writer.write_all(&table_desc.file_table_compressed_size.to_le_bytes())?;
+    writer.write_all(&table_desc.file_table_offset.to_le_bytes())?;
     Ok(())
 }
 
@@ -244,7 +253,7 @@ fn thor_mode_to_i16(mode: ThorMode) -> Option<i16> {
 /// [str length as u8]:[str bytes without a NULL terminator]
 fn serialize_thor_str_into<W: Write>(mut writer: W, string: &str) -> Result<()> {
     let str_len_as_u8 = u8::try_from(string.len())?;
-    bincode::serialize_into(writer.by_ref(), &str_len_as_u8)?;
+    writer.write_all(&[str_len_as_u8])?;
     if !string.is_empty() {
         writer.write_all(string.as_bytes())?;
     }
@@ -255,7 +264,7 @@ fn serialize_thor_str_into<W: Write>(mut writer: W, string: &str) -> Result<()> 
 /// [slice size as u8]:[slice bytes]
 fn serialize_thor_slice_into<W: Write>(mut writer: W, slice: &[u8]) -> Result<()> {
     let str_len_as_u8 = u8::try_from(slice.len())?;
-    bincode::serialize_into(writer.by_ref(), &str_len_as_u8)?;
+    writer.write_all(&[str_len_as_u8])?;
     if !slice.is_empty() {
         writer.write_all(slice)?;
     }
@@ -273,16 +282,17 @@ where
 {
     // Use an 8KiB buffer
     let mut buf = [0_u8; 8 * 1024];
-    let mut digest = crc32::Digest::new(crc::crc32::IEEE);
+    const CRC32: Crc<u32> = Crc::<u32>::new(&CRC_32_ISO_HDLC);
+    let mut digest = CRC32.digest();
     let mut written = 0;
     loop {
         let len = match reader.read(&mut buf) {
-            Ok(0) => return Ok((written, digest.sum32())),
+            Ok(0) => return Ok((written, digest.finalize())),
             Ok(len) => len,
             Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e.into()),
         };
-        digest.write(&buf[..len]);
+        digest.update(&buf[..len]);
         writer.write_all(&buf[..len])?;
         written += len as u64;
     }
