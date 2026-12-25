@@ -2,7 +2,7 @@
 name = "rpatchur"
 version = "0.3.0"
 authors = ["LinkZ <wanthost@gmail.com>"]
-edition = "2018"
+edition = "2021"
 build = "build.rs"
 description = "A customizable patcher for Ragnarok Online"
 
@@ -23,24 +23,23 @@ web-view = "0.7.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_yaml = "0.9"
 futures = "0.3"
-tokio = { version = "1.8", features = ["macros", "fs", "sync", "io-util"] }
+tokio = { version = "1", features = ["macros", "fs", "sync", "io-util", "rt", "net", "time"] }
 reqwest = { version = "0.13", features = ["stream"] }
-url = "2.2"
-tempfile = "3.1"
+url = "2.5"
+tempfile = "3"
 log = { version = "0.4", features = ["release_max_level_off"] }
-simple_logger = "1.11"
+simple_logger = "5"
 anyhow = "1.0"
 serde_json = "1.0"
-flume = "0.10"
-tinyfiledialogs = "3.3"
+flume = "0.12"
+tinyfiledialogs = "3.9"
 clap = { version = "4", features = ["derive"] }
-scopeguard = "1.1"
+scopeguard = "1.2"
 advisory-lock = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3.6", features = ["shellapi"] }
 
 [dev-dependencies]
-twox-hash = "1.5"
-walkdir = "2.3"
-httptest = "0.13"
+walkdir = "3"
+httptest = "0.16"

@@ -4,3 +4,4 @@ panic = 'abort'
 
 [workspace]
 members = ["gruf", "rpatchur", "mkpatch"]
+resolver = "2"
