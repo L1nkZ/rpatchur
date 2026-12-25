@@ -2,18 +2,15 @@
 name = "gruf"
 version = "0.2.0"
 authors = ["LinkZ <wanthost@gmail.com>"]
-edition = "2018"
+edition = "2021"
 
 [dependencies]
-serde = { version = "1.0", features = ["derive"] }
-nom = "5.1"
 flate2 = "1.0"
-encoding = "0.2"
-crc = "1.8"
-bincode = "1.2"
-thiserror = "1.0"
+encoding_rs = "0.8"
+crc = "3"
+thiserror = "2"
 
 [dev-dependencies]
-twox-hash = "1.5"
-hex-literal = "0.2"
-tempfile = "3.1"
+twox-hash = "2"
+hex-literal = "1"
+tempfile = "3"

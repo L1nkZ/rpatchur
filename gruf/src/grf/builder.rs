@@ -12,7 +12,6 @@ use crate::thor::ThorArchive;
 use crate::{GrufError, Result};
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
-use serde::Serialize;
 
 const GRF_FIXED_KEY: [u8; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 
@@ -26,7 +25,10 @@ pub struct GrfArchiveBuilder<W: Write + Seek> {
     chunks: AvailableChunkList,
 }
 
-#[derive(Debug, Serialize)]
+// Serialized manually as fixed-size little-endian fields (the exact byte
+// layout bincode 1 produced for these structs), so the GRF format is
+// unchanged without depending on a serialization crate.
+#[derive(Debug)]
 struct SerializableGrfHeader {
     pub key: [u8; 14],
     pub file_table_offset: u32,
@@ -35,7 +37,7 @@ struct SerializableGrfHeader {
     pub version: u32,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 struct SerializableGrfFileEntry200 {
     // Note(LinkZ): relative_path isn't fixed-length
     // relative_path: String,
@@ -214,7 +216,11 @@ impl<W: Write + Seek> GrfArchiveBuilder<W> {
                 offset: (entry.offset - GRF_HEADER_SIZE as u64) as u32,
             };
             serialize_as_win1252_cstr_into(&mut table, &relative_path)?;
-            bincode::serialize_into(&mut table, &grf_file_entry)?;
+            table.extend_from_slice(&grf_file_entry.size_compressed.to_le_bytes());
+            table.extend_from_slice(&grf_file_entry.size_compressed_aligned.to_le_bytes());
+            table.extend_from_slice(&grf_file_entry.size.to_le_bytes());
+            table.push(grf_file_entry.entry_type);
+            table.extend_from_slice(&grf_file_entry.offset.to_le_bytes());
         }
         // Compress the table
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
@@ -229,8 +235,9 @@ impl<W: Write + Seek> GrfArchiveBuilder<W> {
         self.obj
             .seek(SeekFrom::Start(self.start_offset + table_offset))?;
         // Write table's offset and size
-        bincode::serialize_into(self.obj.by_ref(), &compressed_table_size_u32)?;
-        bincode::serialize_into(self.obj.by_ref(), &table_size_u32)?;
+        self.obj
+            .write_all(&compressed_table_size_u32.to_le_bytes())?;
+        self.obj.write_all(&table_size_u32.to_le_bytes())?;
         // Write table's content
         self.obj.write_all(&compressed_table)?;
         // Return file table's offset
@@ -288,7 +295,11 @@ fn write_grf_header<W: Write>(
         version,
     };
     writer.write_all(GRF_HEADER_MAGIC.as_bytes())?;
-    bincode::serialize_into(writer, &grf_header)?;
+    writer.write_all(&grf_header.key)?;
+    writer.write_all(&grf_header.file_table_offset.to_le_bytes())?;
+    writer.write_all(&grf_header.seed.to_le_bytes())?;
+    writer.write_all(&grf_header.v_file_count.to_le_bytes())?;
+    writer.write_all(&grf_header.version.to_le_bytes())?;
     Ok(())
 }
 

@@ -4,17 +4,15 @@ use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::str;
 
+use crate::archive::{le_i16, le_i32, le_u32, le_u8, string_from_win_1252, take_bytes, take_tag};
 use crate::thor::{
     ThorMode, INTEGRITY_FILE_NAME, MULTIPLE_FILES_TABLE_DESC_SIZE, THOR_HEADER_MAGIC,
 };
 use crate::{GrufError, Result};
-use crc::crc32;
-use encoding::label::encoding_from_whatwg_label;
-use encoding::DecoderTrap;
+use crc::{Crc, CRC_32_ISO_HDLC};
 use flate2::read::ZlibDecoder;
-use nom::number::complete::{le_i16, le_i32, le_u32, le_u8};
-use nom::*;
 
 // Packed structs' sizes in bytes
 const MAX_FILE_NAME_SIZE: usize = 256;
@@ -183,7 +181,11 @@ impl<R: Read + Seek> ThorArchive<R> {
                 Ok(v) => v,
                 Err(_) => return Ok(false),
             };
-            if crc32::checksum_ieee(file_content.as_slice()) != hash {
+            if {
+                const CRC32: Crc<u32> = Crc::<u32>::new(&CRC_32_ISO_HDLC);
+                CRC32.checksum(file_content.as_slice())
+            } != hash
+            {
                 return Ok(false);
             }
         }
@@ -264,115 +266,114 @@ fn is_file_removed(flags: u8) -> bool {
     (flags & 0b1) == 1
 }
 
-named!(parse_thor_header<&[u8], ThorHeader>,
-    do_parse!(
-        tag!(THOR_HEADER_MAGIC)
-            >> use_grf_merging: le_u8
-            >> file_count: le_u32
-            >> mode: le_i16
-            >> target_grf_name_size: le_u8
-            >> target_grf_name: take_str!(target_grf_name_size)
-            >> (ThorHeader {
-                use_grf_merging: use_grf_merging == 1,
-                file_count: file_count as usize,
-                mode: i16_to_thor_mode(mode),
-                target_grf_name: target_grf_name.to_string(),
-            }
-    )
-));
-
-named!(parse_single_file_table<&[u8], SingleFileTableDesc>,
-    do_parse!(
-        take!(1)
-        >> (SingleFileTableDesc {
-            file_table_offset: 0, // Offset in the 'data' field
-        }
-    )
-));
-
-named!(parse_multiple_files_table<&[u8], MultipleFilesTableDesc>,
-    do_parse!(
-        file_table_compressed_size: le_i32
-        >> file_table_offset: le_i32
-        >> (MultipleFilesTableDesc {
-            file_table_compressed_size: file_table_compressed_size as usize,
-            file_table_offset: file_table_offset as u64, // Offset in the 'data' field
-        }
-    )
-));
-
-fn string_from_win_1252(v: &[u8]) -> Result<String> {
-    let decoder = encoding_from_whatwg_label("windows-1252")
-        .ok_or_else(|| GrufError::parsing_error("Decoder unavailable"))?;
-    decoder
-        .decode(v, DecoderTrap::Strict)
-        .map_err(GrufError::parsing_error)
+fn parse_thor_header(input: &[u8]) -> Result<(&[u8], ThorHeader)> {
+    let (input, _magic) = take_tag(input, THOR_HEADER_MAGIC)?;
+    let (input, use_grf_merging) = le_u8(input)?;
+    let (input, file_count) = le_u32(input)?;
+    let (input, mode) = le_i16(input)?;
+    let (input, target_grf_name_size) = le_u8(input)?;
+    let (input, target_grf_name) = take_bytes(input, target_grf_name_size as usize)?;
+    let target_grf_name = str::from_utf8(target_grf_name)
+        .map_err(|_| GrufError::parsing_error("Invalid UTF-8 in THOR target GRF name"))?;
+    Ok((
+        input,
+        ThorHeader {
+            use_grf_merging: use_grf_merging == 1,
+            file_count: file_count as usize,
+            mode: i16_to_thor_mode(mode),
+            target_grf_name: target_grf_name.to_string(),
+        },
+    ))
 }
 
-macro_rules! take_string_ansi (
-    ( $i:expr, $size:expr ) => (
-        {
-            let input: &[u8] = $i;
-            map_res!(input, take!($size), string_from_win_1252)
-        }
-     );
-);
+fn parse_single_file_table(input: &[u8]) -> Result<(&[u8], SingleFileTableDesc)> {
+    let (input, _unknown) = take_bytes(input, 1)?;
+    Ok((
+        input,
+        SingleFileTableDesc {
+            file_table_offset: 0, // Offset in the 'data' field
+        },
+    ))
+}
 
-named!(parse_single_file_entry<&[u8], ThorFileEntry>,
-    do_parse!(
-        size_compressed: le_i32
-        >> size: le_i32
-        >> relative_path_size: le_u8
-        >> relative_path: take_string_ansi!(relative_path_size)
-        >> (ThorFileEntry {
+fn parse_multiple_files_table(input: &[u8]) -> Result<(&[u8], MultipleFilesTableDesc)> {
+    let (input, file_table_compressed_size) = le_i32(input)?;
+    let (input, file_table_offset) = le_i32(input)?;
+    Ok((
+        input,
+        MultipleFilesTableDesc {
+            file_table_compressed_size: file_table_compressed_size as usize,
+            file_table_offset: file_table_offset as u64, // Offset in the 'data' field
+        },
+    ))
+}
+
+fn parse_single_file_entry(input: &[u8]) -> Result<(&[u8], ThorFileEntry)> {
+    let (input, size_compressed) = le_i32(input)?;
+    let (input, size) = le_i32(input)?;
+    let (input, relative_path_size) = le_u8(input)?;
+    let (input, relative_path_bytes) = take_bytes(input, relative_path_size as usize)?;
+    let relative_path = string_from_win_1252(relative_path_bytes)?;
+    Ok((
+        input,
+        ThorFileEntry {
             size_compressed: size_compressed as usize,
             size: size as usize,
             relative_path,
             is_removed: false,
             offset: 0, // This field is set outside the parser
-        }
-    )
-));
+        },
+    ))
+}
 
-/// Uses the given parser only if the flag is as expected
-/// This is used to avoid parsing unexisting fields for files marked for deletion
-macro_rules! take_if_not_removed (
-    ( $i:expr, $parser:expr, $flags:expr ) => (
-        {
-            let input: &[u8] = $i;
-            if is_file_removed($flags) {
-                value!(input, 0)
-            } else {
-                $parser(input)
-            }
-        }
-        );
-);
-
-named!(parse_multiple_files_entry<&[u8], ThorFileEntry>,
-    do_parse!(
-        relative_path_size: le_u8
-        >> relative_path: take_string_ansi!(relative_path_size)
-        >> flags: le_u8
-        >> offset: take_if_not_removed!(le_u32, flags)
-        >> size_compressed: take_if_not_removed!(le_i32, flags)
-        >> size: take_if_not_removed!(le_i32, flags)
-        >> (ThorFileEntry {
+fn parse_multiple_files_entry(input: &[u8]) -> Result<(&[u8], ThorFileEntry)> {
+    let (input, relative_path_size) = le_u8(input)?;
+    let (input, relative_path_bytes) = take_bytes(input, relative_path_size as usize)?;
+    let relative_path = string_from_win_1252(relative_path_bytes)?;
+    let (input, flags) = le_u8(input)?;
+    // Entries marked for deletion don't carry offset/size fields
+    let (input, offset, size_compressed, size) = if is_file_removed(flags) {
+        (input, 0, 0, 0)
+    } else {
+        let (input, offset) = le_u32(input)?;
+        let (input, size_compressed) = le_i32(input)?;
+        let (input, size) = le_i32(input)?;
+        (input, offset, size_compressed, size)
+    };
+    Ok((
+        input,
+        ThorFileEntry {
             size_compressed: size_compressed as usize,
             size: size as usize,
             relative_path,
             is_removed: is_file_removed(flags),
             offset: offset as u64,
-        }
-    )
-));
+        },
+    ))
+}
 
-named!(parse_multiple_files_entries<&[u8], HashMap<String, ThorFileEntry>>,
-    fold_many1!(parse_multiple_files_entry, HashMap::new(), |mut acc: HashMap<_, _>, item| {
-        acc.insert(item.relative_path.clone(), item);
-        acc
-    })
-);
+/// Parses entries until one fails to parse, requiring at least one.
+/// Mirrors the previous nom `fold_many1!` behaviour.
+fn parse_multiple_files_entries(
+    mut input: &[u8],
+) -> Result<(&[u8], HashMap<String, ThorFileEntry>)> {
+    let mut entries = HashMap::new();
+    loop {
+        match parse_multiple_files_entry(input) {
+            Ok((rest, item)) => {
+                input = rest;
+                entries.insert(item.relative_path.clone(), item);
+            }
+            Err(e) => {
+                if entries.is_empty() {
+                    return Err(e);
+                }
+                break;
+            }
+        }
+    }
+    Ok((input, entries))
+}
 
 pub fn parse_thor_patch<R: Seek + Read>(reader: &mut R) -> Result<ThorContainer> {
     const HEADER_EXTENDED_MAX_SIZE: usize =
