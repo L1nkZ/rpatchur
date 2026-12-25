@@ -304,18 +304,11 @@ fn handle_open_url(parameters: Value) {
     let result: serde_json::Result<OpenUrlParameters> = serde_json::from_value(parameters);
     match result {
         Err(e) => log::error!("Invalid arguments given for 'open_url': {}", e),
-        Ok(params) => match open::that(params.url) {
-            Ok(exit_status) => {
-                if !exit_status.success() {
-                    if let Some(code) = exit_status.code() {
-                        log::error!("Command returned non-zero exit status {}!", code);
-                    }
-                }
-            }
-            Err(why) => {
+        Ok(params) => {
+            if let Err(why) = open::that(params.url) {
                 log::error!("Error open_url function: '{}'", why);
             }
-        },
+        }
     }
 }
 

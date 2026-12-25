@@ -6,14 +6,14 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use advisory_lock::{AdvisoryFileLock, FileLockMode};
+use advisory_lock::FileLockMode;
 use anyhow::{anyhow, Context, Result};
 use futures::executor::block_on;
 use futures::stream::{StreamExt, TryStreamExt};
 use gruf::thor::{self, ThorArchive, ThorPatchInfo, ThorPatchList};
 use gruf::GrufError;
 use tokio::fs::File;
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use url::Url;
 
 use super::cache::{read_cache_file, write_cache_file, PatcherCache};
@@ -83,7 +83,7 @@ async fn update_game(
             // Tell the UI and other processes that we're currently working
             ui_controller.set_patch_in_progress(true);
             let _guard = scopeguard::guard((), |_| {
-                let _ = lock_file.unlock();
+                let _ = <_ as advisory_lock::AdvisoryFileLock>::unlock(&lock_file);
                 ui_controller.set_patch_in_progress(false);
             });
 
@@ -119,7 +119,7 @@ fn apply_single_patch(
             // Tell the UI and other processes that we're currently working
             ui_controller.set_patch_in_progress(true);
             let _guard = scopeguard::guard((), |_| {
-                let _ = lock_file.unlock();
+                let _ = <_ as advisory_lock::AdvisoryFileLock>::unlock(&lock_file);
                 ui_controller.set_patch_in_progress(false);
             });
 
@@ -167,7 +167,7 @@ fn apply_single_patch(
 fn take_update_lock() -> Result<std::fs::File> {
     let lock_file_name = get_update_lock_file_path()?;
     let lock_file = std::fs::File::create(lock_file_name)?;
-    lock_file.try_lock(FileLockMode::Exclusive)?;
+    <_ as advisory_lock::AdvisoryFileLock>::try_lock(&lock_file, FileLockMode::Exclusive)?;
 
     Ok(lock_file)
 }
@@ -643,7 +643,7 @@ mod tests {
     use super::*;
     use httptest::{matchers::*, responders::*, Expectation, Server};
     use std::io::SeekFrom;
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
     #[tokio::test]
     async fn test_download_path_to_file() {

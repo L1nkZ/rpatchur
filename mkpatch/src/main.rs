@@ -5,37 +5,30 @@ use std::path::{Path, PathBuf};
 use std::{env, process};
 
 use anyhow::{anyhow, Context, Result};
+use clap::Parser;
 use gruf::thor::ThorArchiveBuilder;
 use log::LevelFilter;
 use patch_definition::{parse_patch_definition, PatchDefinition};
 use simple_logger::SimpleLogger;
-use structopt::StructOpt;
 use walkdir::WalkDir;
 
 const PKG_NAME: &str = env!("CARGO_PKG_NAME");
 const PKG_AUTHORS: &str = env!("CARGO_PKG_AUTHORS");
 const PKG_DESCRIPTION: &str = env!("CARGO_PKG_DESCRIPTION");
 
-#[derive(Debug, StructOpt)]
-#[structopt(name = PKG_NAME, about = PKG_DESCRIPTION, author = PKG_AUTHORS)]
+#[derive(Debug, Parser)]
+#[command(name = PKG_NAME, about = PKG_DESCRIPTION, author = PKG_AUTHORS)]
 struct Opt {
-    #[structopt(short, long, help = "Enable verbose logging")]
+    /// Enable verbose logging
+    #[arg(short, long)]
     verbose: bool,
-    #[structopt(parse(from_os_str), help = "Path to a patch definition file")]
+    /// Path to a patch definition file
     patch_definition_file: PathBuf,
-    #[structopt(
-        parse(from_os_str),
-        short,
-        long,
-        help = "Path to the directory that contains patch data (default: current working directory)"
-    )]
+    /// Path to the directory that contains patch data (default: current working directory)
+    #[arg(short, long)]
     patch_data_directory: Option<PathBuf>,
-    #[structopt(
-        parse(from_os_str),
-        short,
-        long,
-        help = "Path to the output archive (default: <patch_definition_file_name>.thor)"
-    )]
+    /// Path to the output archive (default: <patch_definition_file_name>.thor)
+    #[arg(short, long)]
     output_file: Option<PathBuf>,
 }
 
@@ -160,7 +153,7 @@ fn main() {
     const FAILURE_EXIT_CODE: i32 = 1;
 
     // Parse CLI arguments
-    let cli_args = Opt::from_args();
+    let cli_args = Opt::parse();
     // Initialize the logger
     init_logger(cli_args.verbose).expect("Failed to initalize the logger");
 
