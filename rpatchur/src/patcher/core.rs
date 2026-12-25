@@ -6,7 +6,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use advisory_lock::{AdvisoryFileLock, FileLockMode};
+use advisory_lock::FileLockMode;
 use anyhow::{anyhow, Context, Result};
 use futures::executor::block_on;
 use futures::stream::{StreamExt, TryStreamExt};
@@ -83,7 +83,7 @@ async fn update_game(
             // Tell the UI and other processes that we're currently working
             ui_controller.set_patch_in_progress(true);
             let _guard = scopeguard::guard((), |_| {
-                let _ = lock_file.unlock();
+                let _ = <_ as advisory_lock::AdvisoryFileLock>::unlock(&lock_file);
                 ui_controller.set_patch_in_progress(false);
             });
 
@@ -119,7 +119,7 @@ fn apply_single_patch(
             // Tell the UI and other processes that we're currently working
             ui_controller.set_patch_in_progress(true);
             let _guard = scopeguard::guard((), |_| {
-                let _ = lock_file.unlock();
+                let _ = <_ as advisory_lock::AdvisoryFileLock>::unlock(&lock_file);
                 ui_controller.set_patch_in_progress(false);
             });
 
@@ -167,7 +167,7 @@ fn apply_single_patch(
 fn take_update_lock() -> Result<std::fs::File> {
     let lock_file_name = get_update_lock_file_path()?;
     let lock_file = std::fs::File::create(lock_file_name)?;
-    lock_file.try_lock(FileLockMode::Exclusive)?;
+    <_ as advisory_lock::AdvisoryFileLock>::try_lock(&lock_file, FileLockMode::Exclusive)?;
 
     Ok(lock_file)
 }
